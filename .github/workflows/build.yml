@@ -114,6 +114,72 @@ jobs:
             echo "File $TARGET tidak ditemukan, lewati."
           fi
 
+          python3 - <<'EOF'
+          import re
+          from pathlib import Path
+
+          ns_path = Path("fs/namespace.c")
+          s = ns_path.read_text()
+
+          if re.search(r"^int\s+path_umount\s*\(", s, re.M):
+              print("path_umount sudah ada di fs/namespace.c, lewati.")
+          else:
+              code = ""
+              if not re.search(r"^(?:static\s+)?int\s+can_umount\s*\(", s, re.M):
+                  code += (
+                      "static int can_umount(const struct path *path, int flags)\n"
+                      "{\n"
+                      "\tstruct mount *mnt = real_mount(path->mnt);\n\n"
+                      "\tif (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))\n"
+                      "\t\treturn -EINVAL;\n"
+                      "\tif (!may_mount())\n"
+                      "\t\treturn -EPERM;\n"
+                      "\tif (path->dentry != path->mnt->mnt_root)\n"
+                      "\t\treturn -EINVAL;\n"
+                      "\tif (!check_mnt(mnt))\n"
+                      "\t\treturn -EINVAL;\n"
+                      "\tif (mnt->mnt.mnt_flags & MNT_LOCKED) /* Check optimistically */\n"
+                      "\t\treturn -EINVAL;\n"
+                      "\tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))\n"
+                      "\t\treturn -EPERM;\n"
+                      "\treturn 0;\n"
+                      "}\n\n"
+                  )
+              code += (
+                  "int path_umount(struct path *path, int flags)\n"
+                  "{\n"
+                  "\tstruct mount *mnt = real_mount(path->mnt);\n"
+                  "\tint ret;\n\n"
+                  "\tret = can_umount(path, flags);\n"
+                  "\tif (!ret)\n"
+                  "\t\tret = do_umount(mnt, flags);\n\n"
+                  "\t/* we mustn't call path_put() as that would clear mnt_expiry_mark */\n"
+                  "\tdput(path->dentry);\n"
+                  "\tmntput_no_expire(mnt);\n"
+                  "\treturn ret;\n"
+                  "}\n\n"
+              )
+
+              m = list(re.finditer(r"^SYSCALL_DEFINE2\(umount,", s, re.M))
+              if len(m) != 1:
+                  m = list(re.finditer(r"^int ksys_umount\(", s, re.M))
+              assert len(m) == 1, f"fs/namespace.c: anchor umount ketemu {len(m)}x"
+              ns_path.write_text(s[:m[0].start()] + code + s[m[0].start():])
+              print("OK fs/namespace.c: path_umount ditambahkan")
+
+          ih_path = Path("fs/internal.h")
+          ih = ih_path.read_text()
+          if not re.search(r"\bpath_umount\s*\(", ih):
+              m = list(re.finditer(r"^(?:extern\s+)?int\s+path_mount\(", ih, re.M))
+              if len(m) == 1:
+                  ih_path.write_text(
+                      ih[:m[0].start()]
+                      + "extern int path_umount(struct path *path, int flags);\n"
+                      + ih[m[0].start():]
+                  )
+                  print("OK fs/internal.h: deklarasi path_umount ditambahkan")
+          EOF
+
       - name: Compile
         env:
           DEFCONFIG: ${{ inputs.defconfig }}
@@ -178,6 +244,7 @@ jobs:
           make "${MAKE_ARGS[@]}" olddefconfig
 
           grep -E "^CONFIG_.*(VAYU|XIAOMI|SM8150)" out/.config | head -n 15 || true
+          grep -E "^(# )?CONFIG_.*LTO" out/.config || true
           grep -E "^CONFIG_(KSU|KSU_MANUAL_HOOK|LOCALVERSION)=" out/.config || true
           grep -q "^CONFIG_KSU=y$" out/.config || { echo "::error::CONFIG_KSU tidak aktif"; exit 1; }
           grep -q "^CONFIG_KSU_MANUAL_HOOK=y$" out/.config || { echo "::error::CONFIG_KSU_MANUAL_HOOK tidak aktif"; exit 1; }
