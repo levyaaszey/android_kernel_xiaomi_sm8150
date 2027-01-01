@@ -5,7 +5,12 @@ on:
       defconfig:
         description: "defconfig"
         required: true
-        default: "vendor/sm8150-perf_defconfig vendor/xiaomi/sm8150-common.config vendor/xiaomi/vayu.config"
+        default: "vayu_defconfig"
+
+      nama:
+        description: "Nama kernel"
+        required: true
+        default: "-G4ku"
 
 jobs:
   build:
@@ -13,6 +18,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          repository: ArrowOS-Devices/android_kernel_xiaomi_vayu
+          ref: arrow-13.1
           submodules: recursive
 
       - name: Install dependencies
@@ -49,7 +56,7 @@ jobs:
 
           patch("fs/exec.c", r"^static int do_execveat_common\(",
                 ksu("extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,\n\t\t\tvoid *argv, void *envp, int *flags);\n"), before=True)
-          patch("fs/exec.c", r"^static int do_execveat_common\([^{]*\{\n",
+          patch("fs/exec.c", r"^static int do_execveat_common\([^{]*\{\n(?:(?!\tif \(IS_ERR\(filename\)\)|\treturn ).*\n)*?(?=\tif \(IS_ERR\(filename\)\)|\treturn )",
                 ksu("\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n"))
 
           patch("fs/open.c", r"^SYSCALL_DEFINE3\(faccessat,",
@@ -90,25 +97,60 @@ jobs:
       - name: Fix error build 4.14
         run: |
           sed -i 's/get_monotonic_boottime(&ts);/ts = ktime_to_timespec64(ktime_get_boottime());/' KernelSU-Next/kernel/sulog/event.c
-          sed -i -E '/(andromeda|cepheus|crux|nabu|raphael)[a-z0-9_-]*-overlay\.dtbo/d' arch/arm64/boot/dts/qcom/Makefile
 
       - name: Compile
+        env:
+          NAMA: ${{ inputs.nama }}
+          KBUILD_BUILD_USER: G4ku
+          KBUILD_BUILD_HOST: github
         run: |
           export PATH="$HOME/clang/bin:$PATH"
           ARGS="O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm \
             OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- LOCALVERSION="
           make $ARGS ${{ inputs.defconfig }}
           scripts/config --file out/.config -e KSU -e KSU_MANUAL_HOOK
+          scripts/config --file out/.config --set-str LOCALVERSION "$NAMA" -d LOCALVERSION_AUTO
           make $ARGS olddefconfig
           grep -E "CONFIG_(KSU|KSU_MANUAL_HOOK)=y" out/.config
-          make $ARGS -k -j$(nproc)
+          make $ARGS -j$(nproc) Image
+
+      - name: Bungkus AnyKernel3
+        env:
+          NAMA: ${{ inputs.nama }}
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 ak3
+          rm -rf ak3/.git ak3/.github ak3/README.md
+          cat > ak3/anykernel.sh <<'EOF'
+          ### AnyKernel3 - Poco X3 Pro (vayu)
+          properties() { '
+          kernel.string=Kernel vayu + KernelSU Next
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=vayu
+          device.name2=bhima
+          supported.versions=
+          supported.patchlevels=
+          '; }
+
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          EOF
+          cp out/arch/arm64/boot/Image ak3/Image
 
       - uses: actions/upload-artifact@v6
         with:
-          name: kernel
-          path: |
-            out/arch/arm64/boot/Image*
-            out/arch/arm64/boot/dtb*
+          name: kernel-vayu${{ inputs.nama }}
+          path: ak3/
