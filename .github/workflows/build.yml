@@ -7,6 +7,10 @@ on:
         description: "defconfig"
         required: true
         default: "vayu_defconfig"
+      branch:
+        description: "Branch LineageOS"
+        required: true
+        default: "lineage-24.0"
       nama:
         description: "Nama kernel"
         required: true
@@ -18,8 +22,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          repository: ArrowOS-Devices/android_kernel_xiaomi_vayu
-          ref: arrow-13.1
+          repository: LineageOS/android_kernel_xiaomi_sm8150
+          ref: ${{ inputs.branch }}
+          fetch-depth: 1
           submodules: recursive
 
       - name: Install dependencies
@@ -118,6 +123,16 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$HOME/clang/bin:$PATH"
+          if [ -f "arch/arm64/configs/$DEFCONFIG" ]; then
+            TARGET_DEFCONFIG="$DEFCONFIG"
+          elif [ -f "arch/arm64/configs/vendor/$DEFCONFIG" ]; then
+            TARGET_DEFCONFIG="vendor/$DEFCONFIG"
+          else
+            echo "::error::Defconfig $DEFCONFIG tidak ditemukan di source LineageOS."
+            find arch/arm64/configs -maxdepth 3 -type f \( -iname "*vayu*" -o -iname "*sm8150*" \) | sort || true
+            exit 1
+          fi
+          echo "Memakai defconfig: $TARGET_DEFCONFIG"
           MAKE_ARGS=(
             O=out
             ARCH=arm64
@@ -132,7 +147,7 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
           )
-          make "${MAKE_ARGS[@]}" "$DEFCONFIG"
+          make "${MAKE_ARGS[@]}" "$TARGET_DEFCONFIG"
           scripts/config --file out/.config -e KSU -e KSU_MANUAL_HOOK
           scripts/config --file out/.config --set-str LOCALVERSION "$NAMA" -d LOCALVERSION_AUTO
           make "${MAKE_ARGS[@]}" olddefconfig
