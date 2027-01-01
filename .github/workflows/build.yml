@@ -87,6 +87,11 @@ jobs:
                 ksu("\tif (unlikely(ksu_input_hook))\n\t\tksu_handle_input_handle_event(&type, &code, &value);\n"))
           EOF
 
+      - name: Fix error build 4.14
+        run: |
+          sed -i 's/get_monotonic_boottime(&ts);/ts = ktime_to_timespec64(ktime_get_boottime());/' KernelSU-Next/kernel/sulog/event.c
+          sed -i -E '/(andromeda|cepheus|crux|nabu|raphael)[a-z0-9_-]*-overlay\.dtbo/d' arch/arm64/boot/dts/qcom/Makefile
+
       - name: Compile
         run: |
           export PATH="$HOME/clang/bin:$PATH"
@@ -99,7 +104,7 @@ jobs:
           scripts/config --file out/.config -e KSU -e KSU_MANUAL_HOOK
           make $ARGS olddefconfig
           grep -E "CONFIG_(KSU|KSU_MANUAL_HOOK)=y" out/.config
-          make $ARGS -j$(nproc)
+          make $ARGS -k -j$(nproc)
 
       - uses: actions/upload-artifact@v6
         with:
