@@ -31,6 +31,62 @@ jobs:
         run: |
           curl -LSs https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh | bash -s v3.4.0-legacy
 
+      - name: Pasang manual hook
+        run: |
+          python3 - <<'EOF'
+          import re
+
+          def patch(path, pattern, add, before=False):
+              s = open(path).read()
+              m = list(re.finditer(pattern, s, re.M))
+              assert len(m) == 1, f"{path}: anchor ketemu {len(m)}x"
+              i = m[0].start() if before else m[0].end()
+              open(path, "w").write(s[:i] + add + s[i:])
+              print("OK", path)
+
+          def ksu(body):
+              return "#ifdef CONFIG_KSU\n" + body + "#endif\n"
+
+          patch("fs/exec.c", r"^static int do_execveat_common\(",
+                ksu("extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,\n\t\t\tvoid *argv, void *envp, int *flags);\n"), before=True)
+          patch("fs/exec.c", r"^static int do_execveat_common\([^{]*\{\n",
+                ksu("\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n"))
+
+          patch("fs/open.c", r"^SYSCALL_DEFINE3\(faccessat,",
+                ksu("extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,\n\t\t\tint *mode, int *flags);\n"), before=True)
+          patch("fs/open.c", r"^SYSCALL_DEFINE3\(faccessat,[^{]*\{\n(?:\t.*\n)*?\tunsigned int lookup_flags = LOOKUP_FOLLOW;\n",
+                ksu("\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n"))
+
+          patch("fs/read_write.c", r"^SYSCALL_DEFINE3\(read,",
+                ksu("extern bool ksu_init_rc_hook __read_mostly;\nextern void ksu_handle_sys_read(unsigned int fd);\n"), before=True)
+          patch("fs/read_write.c", r"^SYSCALL_DEFINE3\(read,[^{]*\{\n\tstruct fd f = fdget_pos\(fd\);\n\tssize_t ret = -EBADF;\n",
+                ksu("\tif (unlikely(ksu_init_rc_hook))\n\t\tksu_handle_sys_read(fd);\n"))
+
+          patch("fs/stat.c", r"^#if !defined\(__ARCH_WANT_STAT64\) \|\| defined\(__ARCH_WANT_SYS_NEWFSTATAT\)\n",
+                ksu("extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
+                    "extern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr);\n"
+                    "#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)\n"
+                    "extern void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_ptr);\n"
+                    "#endif\n"), before=True)
+          for name in ("newfstatat", "fstatat64"):
+              patch("fs/stat.c", r"^SYSCALL_DEFINE4\(%s,[^{]*\{\n\tstruct kstat stat;\n\tint error;\n" % name,
+                    ksu("\tksu_handle_stat(&dfd, &filename, &flag);\n"))
+          patch("fs/stat.c", r"^SYSCALL_DEFINE2\(newfstat,[^{]*\{\n[^}]*?error = cp_new_stat\(&stat, statbuf\);\n",
+                ksu("\tksu_handle_newfstat_ret(&fd, &statbuf);\n"))
+          patch("fs/stat.c", r"^SYSCALL_DEFINE2\(fstat64,[^{]*\{\n[^}]*?error = cp_new_stat64\(&stat, statbuf\);\n",
+                ksu("\tksu_handle_fstat64_ret(&fd, &statbuf);\n"))
+
+          patch("kernel/reboot.c", r"^SYSCALL_DEFINE4\(reboot,",
+                ksu("extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,\n\t\t\tvoid __user **arg);\n"), before=True)
+          patch("kernel/reboot.c", r"^SYSCALL_DEFINE4\(reboot,[^{]*\{\n(?:\t.*\n)*?\tint ret = 0;\n",
+                ksu("\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"))
+
+          patch("drivers/input/input.c", r"^static void input_handle_event\(",
+                ksu("extern bool ksu_input_hook __read_mostly;\nextern int ksu_handle_input_handle_event(unsigned int *type,\n\t\t\tunsigned int *code, int *value);\n"), before=True)
+          patch("drivers/input/input.c", r"^static void input_handle_event\([^{]*\{\n(?:\t.*\n)*?\tint disposition[^\n]*\n",
+                ksu("\tif (unlikely(ksu_input_hook))\n\t\tksu_handle_input_handle_event(&type, &code, &value);\n"))
+          EOF
+
       - name: Compile
         run: |
           export PATH="$HOME/clang/bin:$PATH"
