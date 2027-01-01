@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       defconfig:
-        description: "defconfig"
+        description: "Base defconfig"
         required: true
-        default: "vayu_defconfig"
+        default: "vendor/sm8150-perf_defconfig"
       branch:
         description: "Branch LineageOS"
         required: true
@@ -123,16 +123,25 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$HOME/clang/bin:$PATH"
-          if [ -f "arch/arm64/configs/$DEFCONFIG" ]; then
-            TARGET_DEFCONFIG="$DEFCONFIG"
-          elif [ -f "arch/arm64/configs/vendor/$DEFCONFIG" ]; then
-            TARGET_DEFCONFIG="vendor/$DEFCONFIG"
-          else
-            echo "::error::Defconfig $DEFCONFIG tidak ditemukan di source LineageOS."
+
+          BASE_DEFCONFIG="$DEFCONFIG"
+          FRAGMENTS=(
+            "arch/arm64/configs/vendor/xiaomi/sm8150-common.config"
+            "arch/arm64/configs/vendor/xiaomi/vayu.config"
+          )
+
+          if [ ! -f "arch/arm64/configs/$BASE_DEFCONFIG" ]; then
+            echo "::error::Base defconfig $BASE_DEFCONFIG tidak ditemukan."
             find arch/arm64/configs -maxdepth 3 -type f \( -iname "*vayu*" -o -iname "*sm8150*" \) | sort || true
             exit 1
           fi
-          echo "Memakai defconfig: $TARGET_DEFCONFIG"
+          for frag in "${FRAGMENTS[@]}"; do
+            if [ ! -f "$frag" ]; then
+              echo "::error::Config fragment $frag tidak ditemukan."
+              exit 1
+            fi
+          done
+
           MAKE_ARGS=(
             O=out
             ARCH=arm64
@@ -147,14 +156,32 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
           )
-          make "${MAKE_ARGS[@]}" "$TARGET_DEFCONFIG"
+
+          echo "Base defconfig: $BASE_DEFCONFIG"
+          make "${MAKE_ARGS[@]}" "$BASE_DEFCONFIG"
+          cp out/.config "$RUNNER_TEMP/base.config"
+
+          echo "Menggabungkan fragment: ${FRAGMENTS[*]}"
+          ARCH=arm64 bash scripts/kconfig/merge_config.sh -m -O out \
+            "$RUNNER_TEMP/base.config" \
+            "${FRAGMENTS[@]}"
+          if cmp -s "$RUNNER_TEMP/base.config" out/.config && [ -f .config ]; then
+            mv .config out/.config
+          fi
+          if cmp -s "$RUNNER_TEMP/base.config" out/.config; then
+            echo "::error::Fragment config tidak tergabung ke out/.config"
+            exit 1
+          fi
+
           scripts/config --file out/.config -e KSU -e KSU_MANUAL_HOOK
           scripts/config --file out/.config --set-str LOCALVERSION "$NAMA" -d LOCALVERSION_AUTO
           make "${MAKE_ARGS[@]}" olddefconfig
-          grep -E "^CONFIG_(KSU|KSU_MANUAL_HOOK)=" out/.config || true
+
+          grep -E "^CONFIG_.*(VAYU|XIAOMI|SM8150)" out/.config | head -n 15 || true
+          grep -E "^CONFIG_(KSU|KSU_MANUAL_HOOK|LOCALVERSION)=" out/.config || true
           grep -q "^CONFIG_KSU=y$" out/.config || { echo "::error::CONFIG_KSU tidak aktif"; exit 1; }
           grep -q "^CONFIG_KSU_MANUAL_HOOK=y$" out/.config || { echo "::error::CONFIG_KSU_MANUAL_HOOK tidak aktif"; exit 1; }
-          grep -E "^CONFIG_LOCALVERSION=" out/.config || true
+
           make "${MAKE_ARGS[@]}" -j"$(nproc)" Image 2>&1 | tee "$RUNNER_TEMP/build.log"
           ls -lh out/arch/arm64/boot/
 
